@@ -1,0 +1,207 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Enums
+
+enum Role {
+  USER
+  ADMIN
+  MODERATOR
+}
+
+enum BattleStatus {
+  WAITING
+  IN_PROGRESS
+  COMPLETED
+  TIMEOUT
+  DISPUTED
+  CANCELLED
+}
+
+enum BattleType {
+  RANKED
+  CASUAL
+  CUSTOM
+  BOT
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum Language {
+  JAVASCRIPT
+  PYTHON
+  JAVA
+  CPP
+  CSHARP
+  GO
+  RUST
+  TYPESCRIPT
+}
+
+enum SubmissionStatus {
+  PENDING
+  ACCEPTED
+  WRONG_ANSWER
+  TIME_LIMIT_EXCEEDED
+  MEMORY_LIMIT_EXCEEDED
+  RUNTIME_ERROR
+  COMPILATION_ERROR
+}
+
+// Models
+
+model User {
+  id            String    @id @default(uuid())
+  githubId      String?   @unique
+  username      String    @unique
+  email         String    @unique
+  avatarUrl     String?
+  bio           String?   @default("")
+  role          Role      @default(USER)
+  rating        Int       @default(1000)
+  wins          Int       @default(0)
+  losses        Int       @default(0)
+  draws         Int       @default(0)
+  battlesCount  Int       @default(0)
+  streak        Int       @default(0)
+  maxStreak     Int       @default(0)
+  isActive      Boolean   @default(true)
+  lastBattleAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  battlesAsPlayer1 Battle[]  @relation("BattlePlayer1")
+  battlesAsPlayer2 Battle[]  @relation("BattlePlayer2")
+  battlesWon       Battle[]  @relation("BattleWinner")
+  submissions      Submission[]
+  rank             Rank?
+  adminUser        AdminUser?
+
+  @@index([rating])
+  @@index([createdAt])
+}
+
+model AdminUser {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permissions String[] @default([])
+  lastLoginAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Rank {
+  id        String @id @default(uuid())
+  userId    String @unique
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tier      String
+  division  Int    @default(1)
+  rating    Int
+  season    Int    @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([rating])
+  @@index([season])
+}
+
+model Problem {
+  id          String   @id @default(uuid())
+  title       String
+  slug        String   @unique
+  description String
+  inputFormat String?
+  outputFormat String?
+  constraints String?
+  difficulty  Difficulty
+  tags        String[]
+  timeLimit   Int      @default(1000)
+  memoryLimit Int      @default(256)
+  isActive    Boolean  @default(true)
+  createdBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  submissions    Submission[]
+  battleProblems BattleProblem[]
+
+  @@index([difficulty])
+  @@index([isActive])
+}
+
+model BattleProblem {
+  id        String   @id @default(uuid())
+  battleId  String
+  battle    Battle   @relation(fields: [battleId], references: [id], onDelete: Cascade)
+  problemId String
+  problem   Problem  @relation(fields: [problemId], references: [id])
+  order     Int
+  createdAt DateTime @default(now())
+
+  @@unique([battleId, problemId])
+  @@index([battleId])
+}
+
+model Battle {
+  id          String   @id @default(uuid())
+  type        BattleType @default(CASUAL)
+  status      BattleStatus @default(WAITING)
+  duration    Int      @default(1800)
+  startedAt   DateTime?
+  endedAt     DateTime?
+
+  player1Id   String
+  player1     User     @relation("BattlePlayer1", fields: [player1Id], references: [id])
+  player2Id   String?
+  player2     User?    @relation("BattlePlayer2", fields: [player2Id], references: [id])
+
+  winnerId    String?
+  winner      User?    @relation("BattleWinner", fields: [winnerId], references: [id])
+
+  problems    BattleProblem[]
+  submissions Submission[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([status])
+  @@index([player1Id])
+  @@index([player2Id])
+  @@index([createdAt])
+}
+
+model Submission {
+  id          String   @id @default(uuid())
+  battleId    String
+  battle      Battle   @relation(fields: [battleId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  problemId   String
+  problem     Problem  @relation(fields: [problemId], references: [id], onDelete: Cascade)
+  language    Language
+  code        String
+  status      SubmissionStatus @default(PENDING)
+  executionTime Int?
+  memoryUsed  Int?
+  testCasesPassed Int @default(0)
+  testCasesTotal Int @default(0)
+  judge0Id    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([battleId])
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+}
