@@ -1,7 +1,7 @@
-import { Server } from "socket.io"
-import jwt from "jsonwebtoken"
-import { config } from "../config/app.js"
-import { SOCKET_EVENTS } from "@devarena/constants"
+import { Server } from 'socket.io'
+import jwt from 'jsonwebtoken'
+import { config } from '../config/app.js'
+import { SOCKET_EVENTS } from '@devarena/constants'
 
 let io
 
@@ -37,7 +37,7 @@ export const initializeSocket = (httpServer) => {
 
 export const getIo = () => {
   if (!io) {
-    throw new Error("Socket.io not initialized")
+    throw new Error('Socket.io not initialized')
   }
   return io
 }
@@ -46,7 +46,7 @@ const socketAuthMiddleware = async (socket, next) => {
   try {
     const token = socket.handshake.auth.token || socket.handshake.query.token
     if (!token) {
-      return next(new Error("Authentication required"))
+      return next(new Error('Authentication required'))
     }
 
     const decoded = jwt.verify(token, config.jwt.secret)
@@ -54,7 +54,7 @@ const socketAuthMiddleware = async (socket, next) => {
     socket.userRole = decoded.role
     next()
   } catch (error) {
-    next(new Error("Invalid authentication"))
+    next(new Error('Invalid authentication'))
   }
 }
 
@@ -63,11 +63,11 @@ const registerBattleEvents = (socket) => {
     try {
       await socket.join(`battle:${battleId}`)
       socket.to(`battle:${battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
-        type: "player_joined",
+        type: 'player_joined',
         userId: socket.userId,
       })
     } catch (error) {
-      socket.emit(SOCKET_EVENTS.ERROR, { message: "Failed to join battle" })
+      socket.emit(SOCKET_EVENTS.ERROR, { message: 'Failed to join battle' })
     }
   })
 
@@ -77,7 +77,7 @@ const registerBattleEvents = (socket) => {
 
   socket.on(SOCKET_EVENTS.SUBMIT_CODE, async (data) => {
     socket.to(`battle:${data.battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
-      type: "code_submitted",
+      type: 'code_submitted',
       userId: socket.userId,
     })
   })
@@ -99,13 +99,13 @@ const registerBattleEvents = (socket) => {
 }
 
 const registerMatchmakingEvents = (socket) => {
-  socket.on(SOCKET_EVENTS.MATCHMAKING_JOIN, async (data) => {
-    socket.join("matchmaking_queue")
-    socket.emit(SOCKET_EVENTS.MATCHMAKING_JOIN, { status: "searching" })
+  socket.on(SOCKET_EVENTS.MATCHMAKING_JOIN, async () => {
+    socket.join('matchmaking_queue')
+    socket.emit(SOCKET_EVENTS.MATCHMAKING_JOIN, { status: 'searching' })
   })
 
   socket.on(SOCKET_EVENTS.MATCHMAKING_LEAVE, async () => {
-    socket.leave("matchmaking_queue")
+    socket.leave('matchmaking_queue')
   })
 }
 

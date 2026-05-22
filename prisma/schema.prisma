@@ -79,16 +79,18 @@ model User {
   lastBattleAt  DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
 
   battlesAsPlayer1 Battle[]  @relation("BattlePlayer1")
   battlesAsPlayer2 Battle[]  @relation("BattlePlayer2")
   battlesWon       Battle[]  @relation("BattleWinner")
   submissions      Submission[]
-  rank             Rank?
+  ranks            Rank[]
   adminUser        AdminUser?
 
   @@index([rating])
   @@index([createdAt])
+  @@index([deletedAt])
 }
 
 model AdminUser {
@@ -103,7 +105,7 @@ model AdminUser {
 
 model Rank {
   id        String @id @default(uuid())
-  userId    String @unique
+  userId    String
   user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   tier      String
   division  Int    @default(1)
@@ -112,8 +114,8 @@ model Rank {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([rating])
-  @@index([season])
+  @@unique([userId, season])
+  @@index([rating, season])
 }
 
 model Problem {
@@ -132,12 +134,13 @@ model Problem {
   createdBy   String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
 
   submissions    Submission[]
   battleProblems BattleProblem[]
 
-  @@index([difficulty])
-  @@index([isActive])
+  @@index([difficulty, isActive])
+  @@index([deletedAt])
 }
 
 model BattleProblem {
@@ -174,11 +177,14 @@ model Battle {
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
 
   @@index([status])
   @@index([player1Id])
   @@index([player2Id])
   @@index([createdAt])
+  @@index([status, player1Id, player2Id, createdAt])
+  @@index([deletedAt])
 }
 
 model Submission {
@@ -190,7 +196,9 @@ model Submission {
   problemId   String
   problem     Problem  @relation(fields: [problemId], references: [id], onDelete: Cascade)
   language    Language
-  code        String
+  code        String?
+  submissionKey String?
+  submissionBucket String?
   status      SubmissionStatus @default(PENDING)
   executionTime Int?
   memoryUsed  Int?
@@ -199,9 +207,12 @@ model Submission {
   judge0Id    String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
 
   @@index([battleId])
   @@index([userId])
   @@index([status])
   @@index([createdAt])
+  @@index([battleId, userId, status, createdAt])
+  @@index([deletedAt])
 }

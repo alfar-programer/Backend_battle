@@ -1,12 +1,12 @@
-import http from "http"
-import app from "./app.js"
-import { config } from "./config/app.js"
-import { connectDatabase } from "./database/index.js"
-import { initializeSocket } from "./sockets/index.js"
+import http from 'http'
+import app from './app.js'
+import { config } from './config/app.js'
+import { connectDatabase } from './database/index.js'
+import { initializeSocket } from './sockets/index.js'
 
 const server = http.createServer(app)
 
-const io = initializeSocket(server)
+initializeSocket(server)
 
 const startServer = async () => {
   await connectDatabase()
@@ -17,23 +17,23 @@ const startServer = async () => {
   })
 }
 
-process.on("SIGTERM", async () => {
-  console.log("SIGTERM received. Shutting down gracefully...")
+process.on('SIGTERM', async () => {
+  console.log('SIGTERM received. Shutting down gracefully...')
   server.close(() => {
-    console.log("Server closed")
+    console.log('Server closed')
     process.exit(0)
   })
 })
 
-process.on("SIGINT", async () => {
-  console.log("SIGINT received. Shutting down gracefully...")
+process.on('SIGINT', async () => {
+  console.log('SIGINT received. Shutting down gracefully...')
   server.close(() => {
-    console.log("Server closed")
+    console.log('Server closed')
     process.exit(0)
   })
 })
 
 startServer().catch((error) => {
-  console.error("Failed to start server:", error)
+  console.error('Failed to start server:', error)
   process.exit(1)
 })
