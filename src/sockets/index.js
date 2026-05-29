@@ -2,6 +2,7 @@ import { Server } from 'socket.io'
 import jwt from 'jsonwebtoken'
 import { config } from '../config/app.js'
 import { SOCKET_EVENTS } from '@devarena/constants'
+import { getQueues } from '../queue/queues.js'
 
 let io
 
@@ -32,7 +33,59 @@ export const initializeSocket = (httpServer) => {
     registerMatchmakingEvents(socket)
   })
 
+  startDomainEventConsumers(io).catch((err) => {
+    console.error('Failed to start domain event consumers:', err)
+  })
+
   return io
+}
+
+const startDomainEventConsumers = async (ioInstance) => {
+  const { Worker } = await import('bullmq')
+  const { createBullMQConnection } = await import('../queue/connection.js')
+  const { QUEUE_NAMES } = await import('../queue/queues.js')
+
+  const connection = createBullMQConnection()
+
+  // Consumer for submission events
+  new Worker(
+    QUEUE_NAMES.SUBMISSION_CALLBACK,
+    async (job) => {
+      const { submissionId, battleId, userId, status, verdict, executionTime, memory, error, stage, stdout, stderr } = job.data
+
+      switch (job.name) {
+        case 'submission.executing':
+          ioInstance.to(`battle:${battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
+            type: 'submission_status',
+            submissionId,
+            userId,
+            status: 'RUNNING'
+          })
+          break
+
+        case 'submission.executed':
+          ioInstance.to(`battle:${battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
+            type: 'submission_result',
+            submissionId,
+            userId,
+            verdict,
+            executionTime,
+            memory,
+            stdout,
+            stderr
+          })
+          break
+
+        case 'submission.failed':
+          ioInstance.to(`battle:${battleId}`).emit(SOCKET_EVENTS.ERROR, {
+            message: `Submission failed at ${stage}: ${error}`,
+            submissionId
+          })
+          break
+      }
+    },
+    { connection, concurrency: 10 }
+  )
 }
 
 export const getIo = () => {

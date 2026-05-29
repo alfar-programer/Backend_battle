@@ -18,6 +18,7 @@ export const config = {
   judge0: {
     url: process.env.JUDGE0_URL,
     apiKey: process.env.JUDGE0_API_KEY,
+    callbackSecret: process.env.JUDGE0_CALLBACK_SECRET,
   },
   redis: {
     url: process.env.REDIS_URL,

@@ -49,6 +49,9 @@ enum Language {
 }
 
 enum SubmissionStatus {
+  QUEUED
+  UPLOADING
+  RUNNING
   PENDING
   ACCEPTED
   WRONG_ANSWER
@@ -56,6 +59,8 @@ enum SubmissionStatus {
   MEMORY_LIMIT_EXCEEDED
   RUNTIME_ERROR
   COMPILATION_ERROR
+  TIMEOUT
+  CANCELLED
 }
 
 // Models
@@ -199,12 +204,13 @@ model Submission {
   code        String?
   submissionKey String?
   submissionBucket String?
-  status      SubmissionStatus @default(PENDING)
+  status      SubmissionStatus @default(QUEUED)
   executionTime Int?
   memoryUsed  Int?
   testCasesPassed Int @default(0)
   testCasesTotal Int @default(0)
-  judge0Id    String?
+  judge0Token String?
+  processedAt DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   deletedAt   DateTime?
