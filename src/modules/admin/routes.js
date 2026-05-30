@@ -1,11 +1,14 @@
 import { Router } from "express"
 import { authenticate } from "../../middleware/auth.js"
 import { requireAdmin } from "../../middleware/authorization.js"
+import disputeRoutes from "./disputes/routes.js"
 
 const router = Router()
 
 router.use(authenticate)
 router.use(requireAdmin)
+
+router.use("/disputes", disputeRoutes)
 
 router.get("/dashboard", async (req, res) => {
   res.json({ success: true, message: "Admin dashboard stats - to be implemented" })

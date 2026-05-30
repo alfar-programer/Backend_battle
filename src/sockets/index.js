@@ -3,6 +3,13 @@ import jwt from 'jsonwebtoken'
 import { config } from '../config/app.js'
 import { SOCKET_EVENTS } from '@devarena/constants'
 import { getQueues } from '../queue/queues.js'
+import prisma from '../database/index.js'
+import * as matchmakingService from '../services/matchmaking.service.js'
+import Redis from 'ioredis'
+import { createBullMQConnection } from '../queue/connection.js'
+
+const redisOptions = createBullMQConnection()
+const redis = new Redis(redisOptions)
 
 let io
 
@@ -21,8 +28,29 @@ export const initializeSocket = (httpServer) => {
   io.on(SOCKET_EVENTS.CONNECTION, (socket) => {
     console.log(`Socket connected: ${socket.id}`)
 
-    socket.on(SOCKET_EVENTS.DISCONNECT, () => {
-      console.log(`Socket disconnected: ${socket.id}`)
+    socket.on(SOCKET_EVENTS.DISCONNECT, async () => {
+      console.log(`Socket disconnected: ${socket.id} (User: ${socket.userId})`)
+      
+      try {
+        // Anti-abuse: check if user is in an active battle
+        const activeBattle = await prisma.battle.findFirst({
+          where: {
+            OR: [{ player1Id: socket.userId }, { player2Id: socket.userId }],
+            status: 'IN_PROGRESS'
+          }
+        })
+
+        if (activeBattle) {
+          await matchmakingService.recordDisconnect({ 
+            prisma, 
+            redis, 
+            userId: socket.userId 
+          })
+          console.log(`Recorded disconnect for user ${socket.userId} during active battle ${activeBattle.id}`)
+        }
+      } catch (err) {
+        console.error('Error recording disconnect:', err)
+      }
     })
 
     socket.on(SOCKET_EVENTS.HEARTBEAT, () => {
@@ -82,6 +110,56 @@ const startDomainEventConsumers = async (ioInstance) => {
             submissionId
           })
           break
+      }
+    },
+    { connection, concurrency: 10 }
+  )
+
+  // Consumer for matchmaking, rating, and dispute events
+  new Worker(
+    QUEUE_NAMES.SUBMISSION_CALLBACK, // Reusing the same queue for domain event routing
+    async (job) => {
+      switch (job.name) {
+        case 'matchmaking.found': {
+          const { battleId, player1Id, player2Id, problemId } = job.data
+          // Notify both players
+          emitToUser(player1Id, SOCKET_EVENTS.MATCHMAKING_JOIN, { 
+            status: 'match_found', 
+            battleId, 
+            opponentId: player2Id,
+            problemId
+          })
+          emitToUser(player2Id, SOCKET_EVENTS.MATCHMAKING_JOIN, { 
+            status: 'match_found', 
+            battleId, 
+            opponentId: player1Id,
+            problemId
+          })
+          break
+        }
+
+        case 'matchmaking.timeout': {
+          const { userId } = job.data
+          emitToUser(userId, 'matchmaking:timeout', { message: 'Matchmaking timed out' })
+          break
+        }
+
+        case 'rating.updated': {
+          const { userId, oldRating, newRating, delta } = job.data
+          emitToUser(userId, 'rating:updated', { oldRating, newRating, delta })
+          break
+        }
+
+        case 'leaderboard.updated': {
+          ioInstance.emit('leaderboard:updated', job.data)
+          break
+        }
+
+        case 'dispute.resolved': {
+          const { battleId, winnerId, reason } = job.data
+          ioInstance.to(`battle:${battleId}`).emit('battle:resolved', { winnerId, reason })
+          break
+        }
       }
     },
     { connection, concurrency: 10 }

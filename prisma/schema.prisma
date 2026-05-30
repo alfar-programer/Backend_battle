@@ -86,12 +86,16 @@ model User {
   updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
-  battlesAsPlayer1 Battle[]  @relation("BattlePlayer1")
-  battlesAsPlayer2 Battle[]  @relation("BattlePlayer2")
-  battlesWon       Battle[]  @relation("BattleWinner")
+  disconnectCount        Int       @default(0)
+  matchmakingBannedUntil DateTime?
+
+  battlesAsPlayer1 Battle[]       @relation("BattlePlayer1")
+  battlesAsPlayer2 Battle[]       @relation("BattlePlayer2")
+  battlesWon       Battle[]       @relation("BattleWinner")
   submissions      Submission[]
   ranks            Rank[]
   adminUser        AdminUser?
+  ratingHistory    RatingHistory[]
 
   @@index([rating])
   @@index([createdAt])
@@ -177,8 +181,11 @@ model Battle {
   winnerId    String?
   winner      User?    @relation("BattleWinner", fields: [winnerId], references: [id])
 
-  problems    BattleProblem[]
-  submissions Submission[]
+  disputeReason String?
+
+  problems      BattleProblem[]
+  submissions   Submission[]
+  ratingHistory RatingHistory[]
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -221,4 +228,22 @@ model Submission {
   @@index([createdAt])
   @@index([battleId, userId, status, createdAt])
   @@index([deletedAt])
+}
+
+// PRD-05 — Rating history for auditing, disputes, and season analytics
+model RatingHistory {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  battleId  String
+  battle    Battle   @relation(fields: [battleId], references: [id])
+  oldRating Int
+  newRating Int
+  delta     Int
+  // Reason enum values: battle_completed | dispute_resolved | admin_adjustment | provisional
+  reason    String
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([battleId])
 }

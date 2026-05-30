@@ -6,6 +6,9 @@ export const QUEUE_NAMES = {
   SUBMISSION_CALLBACK: 'submission.callback',
   SUBMISSION_VERIFY: 'submission.verify',
   SUBMISSION_DLQ: 'submission.dlq',
+  RATING_CALCULATE: 'rating.calculate',
+  DISPUTE_RESOLVE: 'dispute.resolve',
+  MATCHMAKING_PROCESS: 'matchmaking.process',
 }
 
 // Default job options shared by execution queues
@@ -44,6 +47,9 @@ export const getQueues = async () => {
     callback: makeQueue(QUEUE_NAMES.SUBMISSION_CALLBACK),
     verify: makeQueue(QUEUE_NAMES.SUBMISSION_VERIFY),
     dlq: makeQueue(QUEUE_NAMES.SUBMISSION_DLQ),
+    rating: makeQueue(QUEUE_NAMES.RATING_CALCULATE),
+    dispute: makeQueue(QUEUE_NAMES.DISPUTE_RESOLVE),
+    matchmaking: makeQueue(QUEUE_NAMES.MATCHMAKING_PROCESS),
   }
 
   return _queues
@@ -73,4 +79,45 @@ export const enqueueSubmissionExecution = async (jobData) => {
 export const enqueueRealtimeEvent = async (eventName, payload) => {
   const { callback } = await getQueues()
   return callback.add(eventName, payload, { removeOnComplete: true })
+}
+
+/**
+ * Enqueue a rating calculation job.
+ *
+ * @param {{ battleId: string, player1Id: string, player2Id: string, winnerId: string | null }} jobData
+ * @returns {Promise<Job>}
+ */
+export const enqueueRatingCalculation = async (jobData) => {
+  const { rating } = await getQueues()
+  return rating.add('calculate-rating', jobData, {
+    jobId: `rating:${jobData.battleId}`,
+    ...EXECUTION_JOB_DEFAULTS,
+  })
+}
+
+/**
+ * Enqueue a dispute resolution job.
+ *
+ * @param {{ battleId: string, winnerId: string | null, adminReason: string }} jobData
+ * @returns {Promise<Job>}
+ */
+export const enqueueDisputeResolve = async (jobData) => {
+  const { dispute } = await getQueues()
+  return dispute.add('resolve-dispute', jobData, {
+    jobId: `dispute:${jobData.battleId}`,
+    ...EXECUTION_JOB_DEFAULTS,
+  })
+}
+
+/**
+ * Enqueue a matchmaking process job.
+ *
+ * @param {{ player1Id: string, player2Id: string }} jobData
+ * @returns {Promise<Job>}
+ */
+export const enqueueMatchmakingProcess = async (jobData) => {
+  const { matchmaking } = await getQueues()
+  return matchmaking.add('process-match', jobData, {
+    ...EXECUTION_JOB_DEFAULTS,
+  })
 }
