@@ -1,255 +1,240 @@
-import { Server } from 'socket.io'
-import jwt from 'jsonwebtoken'
-import { config } from '../config/app.js'
-import { SOCKET_EVENTS } from '@devarena/constants'
-import { getQueues } from '../queue/queues.js'
-import prisma from '../database/index.js'
-import * as matchmakingService from '../services/matchmaking.service.js'
-import Redis from 'ioredis'
-import { createBullMQConnection } from '../queue/connection.js'
+/**
+ * sockets/index.js
+ *
+ * Realtime Gateway bootstrap.
+ *
+ * Responsibilities (ADR-01 §Realtime Gateway):
+ *   1. Create the three Socket.IO namespaces (/battle, /chat, /matchmaking)
+ *   2. Apply authentication middleware to each namespace
+ *   3. Delegate all event handler registration to the per-namespace modules
+ *   4. Consume domain events from BullMQ and forward to the correct namespace
+ *
+ * BOUNDARY RULES (ADR-01):
+ *   ✅ Owns  — Socket.IO namespaces, room management, connection lifecycle
+ *   ✅ Reads — domain events from BullMQ queues (SUBMISSION_CALLBACK)
+ *   ❌ Never — reads/writes to database directly
+ *   ❌ Never — calls Judge0 or other external APIs
+ *   ❌ Never — imports worker internals
+ */
 
-const redisOptions = createBullMQConnection()
-const redis = new Redis(redisOptions)
+import { Server }                         from 'socket.io'
+import { SOCKET_EVENTS, SOCKET_NAMESPACES } from '@devarena/constants'
+import { config }                         from '../config/app.js'
+import { createBullMQConnection }         from '../queue/connection.js'
+import { QUEUE_NAMES }                    from '../queue/queues.js'
 
-let io
+import { socketAuthMiddleware, optionalSocketAuth, handleAuthLogout, handleSessionRevoked } from './auth.js'
+import { emitToUser, emitToBattle, envelope }                                               from './rooms.js'
+import { registerBattleNamespace }                                                          from './battle.js'
+import { registerChatNamespace }                                                            from './chat.js'
+import { registerMatchmakingNamespace }                                                     from './matchmaking.js'
 
+// ─── Singleton io instance ──────────────────────────────────────────────────────
+
+let io = null
+
+// ─── Initialization ─────────────────────────────────────────────────────────────
+
+/**
+ * Create the Socket.IO server, apply middleware, register namespaces, and
+ * start the domain event consumer loop.
+ *
+ * @param {import('http').Server} httpServer
+ * @returns {import('socket.io').Server}
+ */
 export const initializeSocket = (httpServer) => {
   io = new Server(httpServer, {
     cors: {
-      origin: config.cors.origins,
+      origin:      config.cors.origins,
       credentials: true,
     },
-    pingTimeout: 60000,
-    pingInterval: 25000,
+    pingTimeout:  60_000,
+    pingInterval: 25_000,
   })
 
-  io.use(socketAuthMiddleware)
+  // ── /battle namespace ──────────────────────────────────────────────────────
+  const battleNs = io.of(SOCKET_NAMESPACES.BATTLE)
+  battleNs.use(socketAuthMiddleware)
+  registerBattleNamespace(battleNs)
 
-  io.on(SOCKET_EVENTS.CONNECTION, (socket) => {
-    console.log(`Socket connected: ${socket.id}`)
+  // ── /chat namespace ────────────────────────────────────────────────────────
+  const chatNs = io.of(SOCKET_NAMESPACES.CHAT)
+  chatNs.use(optionalSocketAuth)        // guests can read history
+  registerChatNamespace(chatNs)
 
-    socket.on(SOCKET_EVENTS.DISCONNECT, async () => {
-      console.log(`Socket disconnected: ${socket.id} (User: ${socket.userId})`)
-      
-      try {
-        // Anti-abuse: check if user is in an active battle
-        const activeBattle = await prisma.battle.findFirst({
-          where: {
-            OR: [{ player1Id: socket.userId }, { player2Id: socket.userId }],
-            status: 'IN_PROGRESS'
-          }
-        })
+  // ── /matchmaking namespace ─────────────────────────────────────────────────
+  const matchmakingNs = io.of(SOCKET_NAMESPACES.MATCHMAKING)
+  matchmakingNs.use(socketAuthMiddleware)
+  registerMatchmakingNamespace(matchmakingNs)
 
-        if (activeBattle) {
-          await matchmakingService.recordDisconnect({ 
-            prisma, 
-            redis, 
-            userId: socket.userId 
-          })
-          console.log(`Recorded disconnect for user ${socket.userId} during active battle ${activeBattle.id}`)
-        }
-      } catch (err) {
-        console.error('Error recording disconnect:', err)
-      }
-    })
-
-    socket.on(SOCKET_EVENTS.HEARTBEAT, () => {
-      socket.emit(SOCKET_EVENTS.HEARTBEAT, { serverTime: Date.now() })
-    })
-
-    registerBattleEvents(socket)
-    registerMatchmakingEvents(socket)
+  // ── Domain event consumers ─────────────────────────────────────────────────
+  _startDomainEventConsumers({ battleNs, chatNs, matchmakingNs }).catch((err) => {
+    console.error('[socket] Failed to start domain event consumers:', err)
   })
 
-  startDomainEventConsumers(io).catch((err) => {
-    console.error('Failed to start domain event consumers:', err)
-  })
+  console.log('[socket] Namespaces initialised:', [
+    SOCKET_NAMESPACES.BATTLE,
+    SOCKET_NAMESPACES.CHAT,
+    SOCKET_NAMESPACES.MATCHMAKING,
+  ].join(', '))
 
   return io
 }
 
-const startDomainEventConsumers = async (ioInstance) => {
-  const { Worker } = await import('bullmq')
-  const { createBullMQConnection } = await import('../queue/connection.js')
-  const { QUEUE_NAMES } = await import('../queue/queues.js')
+// ─── Accessor ───────────────────────────────────────────────────────────────────
 
-  const connection = createBullMQConnection()
+export const getIo = () => {
+  if (!io) throw new Error('[socket] Socket.IO has not been initialised yet')
+  return io
+}
 
-  // Consumer for submission events
+/**
+ * Emit to a battle room from outside the socket layer (e.g., API routes).
+ * Thin wrapper — callers should prefer enqueuing a domain event instead.
+ *
+ * @param {string} battleId
+ * @param {string} event
+ * @param {object} data
+ */
+export const emitToBattleRoom = (battleId, event, data) => {
+  if (!io) return
+  const battleNs = io.of(SOCKET_NAMESPACES.BATTLE)
+  emitToBattle(battleNs, battleId, event, data)
+}
+
+// ─── Domain Event Consumers ─────────────────────────────────────────────────────
+
+/**
+ * Start BullMQ Workers that listen for domain events and forward them to the
+ * correct Socket.IO namespace.
+ *
+ * ADR-01: Workers MUST NOT import Socket.IO — these consumers live inside the
+ * Realtime Gateway process (server.js), so they are the correct boundary  owner.
+ */
+const _startDomainEventConsumers = async ({ battleNs, matchmakingNs }) => {
+  const { Worker }    = await import('bullmq')
+  const connection    = createBullMQConnection()
+
+  // ── Submission domain events → /battle namespace ─────────────────────────
   new Worker(
     QUEUE_NAMES.SUBMISSION_CALLBACK,
     async (job) => {
-      const { submissionId, battleId, userId, status, verdict, executionTime, memory, error, stage, stdout, stderr } = job.data
+      const d = job.data
 
       switch (job.name) {
+
         case 'submission.executing':
-          ioInstance.to(`battle:${battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
-            type: 'submission_status',
-            submissionId,
-            userId,
-            status: 'RUNNING'
-          })
+          battleNs.to(`battle:${d.battleId}`).emit(
+            SOCKET_EVENTS.SUBMISSION_STATUS,
+            envelope(SOCKET_EVENTS.SUBMISSION_STATUS, {
+              submissionId: d.submissionId,
+              userId:       d.userId,
+              status:       'running',
+            }),
+          )
           break
 
         case 'submission.executed':
-          ioInstance.to(`battle:${battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
-            type: 'submission_result',
-            submissionId,
-            userId,
-            verdict,
-            executionTime,
-            memory,
-            stdout,
-            stderr
-          })
+          battleNs.to(`battle:${d.battleId}`).emit(
+            SOCKET_EVENTS.SUBMISSION_RESULT,
+            envelope(SOCKET_EVENTS.SUBMISSION_RESULT, {
+              submissionId: d.submissionId,
+              userId:       d.userId,
+              verdict:      d.verdict,
+              passed:       d.passed,
+              failed:       d.failed,
+              executionTime: d.executionTime,
+              memory:        d.memory,
+              stdout:        d.stdout,
+              stderr:        d.stderr,
+            }),
+          )
           break
 
         case 'submission.failed':
-          ioInstance.to(`battle:${battleId}`).emit(SOCKET_EVENTS.ERROR, {
-            message: `Submission failed at ${stage}: ${error}`,
-            submissionId
-          })
+          battleNs.to(`battle:${d.battleId}`).emit(
+            SOCKET_EVENTS.BATTLE_ERROR,
+            envelope(SOCKET_EVENTS.BATTLE_ERROR, {
+              battleId:     d.battleId,
+              submissionId: d.submissionId,
+              code:         'EXECUTION_FAILED',
+              message:      `Execution failed at ${d.stage}: ${d.error}`,
+            }),
+          )
           break
-      }
-    },
-    { connection, concurrency: 10 }
-  )
 
-  // Consumer for matchmaking, rating, and dispute events
-  new Worker(
-    QUEUE_NAMES.SUBMISSION_CALLBACK, // Reusing the same queue for domain event routing
-    async (job) => {
-      switch (job.name) {
+        // ── Matchmaking events → /matchmaking namespace ───────────────────
         case 'matchmaking.found': {
-          const { battleId, player1Id, player2Id, problemId } = job.data
-          // Notify both players
-          emitToUser(player1Id, SOCKET_EVENTS.MATCHMAKING_JOIN, { 
-            status: 'match_found', 
-            battleId, 
-            opponentId: player2Id,
-            problemId
+          const { battleId, player1Id, player2Id, problemId } = d
+          const payload = (opponentId) => envelope(SOCKET_EVENTS.MATCH_FOUND, {
+            battleId,
+            opponent: { id: opponentId },
+            problem:  { id: problemId },
           })
-          emitToUser(player2Id, SOCKET_EVENTS.MATCHMAKING_JOIN, { 
-            status: 'match_found', 
-            battleId, 
-            opponentId: player1Id,
-            problemId
-          })
+          emitToUser(matchmakingNs, player1Id, SOCKET_EVENTS.MATCH_FOUND, payload(player2Id))
+          emitToUser(matchmakingNs, player2Id, SOCKET_EVENTS.MATCH_FOUND, payload(player1Id))
           break
         }
 
         case 'matchmaking.timeout': {
-          const { userId } = job.data
-          emitToUser(userId, 'matchmaking:timeout', { message: 'Matchmaking timed out' })
+          emitToUser(matchmakingNs, d.userId, SOCKET_EVENTS.MATCHMAKING_TIMEOUT,
+            envelope(SOCKET_EVENTS.MATCHMAKING_TIMEOUT, { message: 'Matchmaking timed out — no opponent found' }),
+          )
           break
         }
 
+        case 'matchmaking.error': {
+          emitToUser(matchmakingNs, d.userId, SOCKET_EVENTS.MATCHMAKING_ERROR,
+            envelope(SOCKET_EVENTS.MATCHMAKING_ERROR, {
+              code:    d.code    ?? 'MATCHMAKING_ERROR',
+              message: d.message ?? 'An error occurred during matchmaking',
+            }),
+          )
+          break
+        }
+
+        // ── Rating events → /battle namespace (personal room) ─────────────
         case 'rating.updated': {
-          const { userId, oldRating, newRating, delta } = job.data
-          emitToUser(userId, 'rating:updated', { oldRating, newRating, delta })
+          const { userId, oldRating, newRating, delta } = d
+          emitToUser(battleNs, userId, SOCKET_EVENTS.RATING_UPDATED,
+            envelope(SOCKET_EVENTS.RATING_UPDATED, { oldRating, newRating, delta }),
+          )
           break
         }
 
         case 'leaderboard.updated': {
-          ioInstance.emit('leaderboard:updated', job.data)
+          battleNs.emit(SOCKET_EVENTS.LEADERBOARD_UPDATED,
+            envelope(SOCKET_EVENTS.LEADERBOARD_UPDATED, d),
+          )
           break
         }
 
+        // ── Dispute events → /battle namespace ────────────────────────────
         case 'dispute.resolved': {
-          const { battleId, winnerId, reason } = job.data
-          ioInstance.to(`battle:${battleId}`).emit('battle:resolved', { winnerId, reason })
+          const { battleId, winnerId, reason } = d
+          battleNs.to(`battle:${battleId}`).emit(
+            SOCKET_EVENTS.BATTLE_RESOLVED,
+            envelope(SOCKET_EVENTS.BATTLE_RESOLVED, { battleId, winnerId, reason }),
+          )
           break
         }
+
+        // ── Auth events → /battle namespace (personal room) ───────────────
+        case 'auth.logged_out': {
+          handleAuthLogout(battleNs, d)
+          break
+        }
+
+        case 'auth.session_revoked': {
+          handleSessionRevoked(battleNs, d)
+          break
+        }
+
+        default:
+          // Unknown job name — do not throw; just ignore to avoid Worker crash
+          break
       }
     },
-    { connection, concurrency: 10 }
+    { connection, concurrency: 20 },
   )
-}
-
-export const getIo = () => {
-  if (!io) {
-    throw new Error('Socket.io not initialized')
-  }
-  return io
-}
-
-const socketAuthMiddleware = async (socket, next) => {
-  try {
-    const token = socket.handshake.auth.token || socket.handshake.query.token
-    if (!token) {
-      return next(new Error('Authentication required'))
-    }
-
-    const decoded = jwt.verify(token, config.jwt.secret)
-    socket.userId = decoded.userId
-    socket.userRole = decoded.role
-    next()
-  } catch (error) {
-    next(new Error('Invalid authentication'))
-  }
-}
-
-const registerBattleEvents = (socket) => {
-  socket.on(SOCKET_EVENTS.JOIN_BATTLE, async ({ battleId }) => {
-    try {
-      await socket.join(`battle:${battleId}`)
-      socket.to(`battle:${battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
-        type: 'player_joined',
-        userId: socket.userId,
-      })
-    } catch (error) {
-      socket.emit(SOCKET_EVENTS.ERROR, { message: 'Failed to join battle' })
-    }
-  })
-
-  socket.on(SOCKET_EVENTS.LEAVE_BATTLE, async ({ battleId }) => {
-    await socket.leave(`battle:${battleId}`)
-  })
-
-  socket.on(SOCKET_EVENTS.SUBMIT_CODE, async (data) => {
-    socket.to(`battle:${data.battleId}`).emit(SOCKET_EVENTS.BATTLE_UPDATE, {
-      type: 'code_submitted',
-      userId: socket.userId,
-    })
-  })
-
-  socket.on(SOCKET_EVENTS.CHAT_MESSAGE, async ({ battleId, message }) => {
-    socket.to(`battle:${battleId}`).emit(SOCKET_EVENTS.CHAT_MESSAGE, {
-      userId: socket.userId,
-      message,
-      timestamp: Date.now(),
-    })
-  })
-
-  socket.on(SOCKET_EVENTS.TYPING_STATUS, async ({ battleId, isTyping }) => {
-    socket.to(`battle:${battleId}`).emit(SOCKET_EVENTS.TYPING_STATUS, {
-      userId: socket.userId,
-      isTyping,
-    })
-  })
-}
-
-const registerMatchmakingEvents = (socket) => {
-  socket.on(SOCKET_EVENTS.MATCHMAKING_JOIN, async () => {
-    socket.join('matchmaking_queue')
-    socket.emit(SOCKET_EVENTS.MATCHMAKING_JOIN, { status: 'searching' })
-  })
-
-  socket.on(SOCKET_EVENTS.MATCHMAKING_LEAVE, async () => {
-    socket.leave('matchmaking_queue')
-  })
-}
-
-export const emitToBattle = (battleId, event, data) => {
-  if (io) {
-    io.to(`battle:${battleId}`).emit(event, data)
-  }
-}
-
-export const emitToUser = (userId, event, data) => {
-  if (io) {
-    const sockets = [...io.sockets.sockets.values()]
-    const userSockets = sockets.filter((s) => s.userId === userId)
-    userSockets.forEach((socket) => socket.emit(event, data))
-  }
 }
